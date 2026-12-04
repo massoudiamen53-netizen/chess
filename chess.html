@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chess</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <!--
   Chess — a complete animated chess game in one file.
   Upload this file to your website, or embed it with:
@@ -160,6 +161,22 @@
   .ca-seg { display: flex; gap: 4px; }
   .ca-seg .ca-btn { flex: 1; font-size: 12px; padding: 7px 4px; }
 
+  .ca-online { display: none; margin-top: 10px; }
+  .ca-online.show { display: block; }
+  .ca-online .info { color: var(--muted); font-size: 13px; margin: 8px 0 0; line-height: 1.4; }
+  .ca-online .code {
+    font-family: ui-monospace, Consolas, Menlo, monospace; font-size: 28px; font-weight: 700;
+    letter-spacing: .25em; text-align: center; color: var(--accent); margin: 6px 0 2px; user-select: all;
+  }
+  .ca-online .join-row { display: flex; gap: 6px; margin-top: 8px; }
+  .ca-online input {
+    flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 2px solid var(--card-hi);
+    border-radius: 6px; padding: 8px; font: inherit; font-weight: 700; letter-spacing: .2em;
+    text-transform: uppercase; text-align: center;
+  }
+  .ca-online input:focus { outline: none; border-color: var(--accent); }
+  .ca-online .ca-btn.primary { margin-top: 0; font-size: 13px; padding: 9px; }
+
   @media (max-width: 760px) {
     .chess-app { flex-direction: column; padding: 12px; gap: 12px; }
     .ca-board-col, .ca-panel { flex: none; width: 100%; }
@@ -194,11 +211,20 @@
     <div class="ca-card">
       <div class="ca-set">
         <span class="lbl">Opponent</span>
-        <div class="ca-seg" data-key="mode"><button class="ca-btn" data-val="cpu">Computer</button><button class="ca-btn" data-val="friend">Friend</button></div>
+        <div class="ca-seg" data-key="mode"><button class="ca-btn" data-val="cpu">Computer</button><button class="ca-btn" data-val="friend">Friend</button><button class="ca-btn" data-val="online">Online</button></div>
         <span class="lbl">Play as</span>
         <div class="ca-seg" data-key="side"><button class="ca-btn" data-val="w">White</button><button class="ca-btn" data-val="b">Black</button></div>
         <span class="lbl">Level</span>
         <div class="ca-seg" data-key="level"><button class="ca-btn" data-val="1">Easy</button><button class="ca-btn" data-val="2">Medium</button><button class="ca-btn" data-val="3">Hard</button></div>
+      </div>
+      <div class="ca-online">
+        <button class="ca-btn primary" data-act="create">Create room</button>
+        <div class="join-row">
+          <input id="ca-code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false">
+          <button class="ca-btn" data-act="join">Join</button>
+        </div>
+        <div class="code"></div>
+        <div class="info">Create a room and send the code to your friend, or type their code and press Join.</div>
       </div>
       <button class="ca-btn primary" data-act="new">New Game</button>
     </div>
@@ -479,6 +505,7 @@ function computeMove(req) {
   const settings = { mode: "cpu", side: "w", level: 2 };
   let game, mode, level, humanWhite, flipped = false, legal = [], over = null;
   let busy = false, thinking = false, selected = -1, targets = new Map();
+  let connected = false, netWhite = true, peer = null, conn = null;
   let sans = [], played = [], pieces = [], token = 0, drag = null, soundOn = true;
 
   // ---------- board squares ----------
@@ -500,6 +527,7 @@ function computeMove(req) {
   };
   const pieceAt = i => pieces.find(x => x.sq === i);
   const cpuTurn = () => mode === "cpu" && game.w !== humanWhite;
+  const remoteTurn = () => mode === "online" && (!connected || game.w !== humanWhite);
 
   function position(pc) {
     const s = screenOf(pc.sq);
@@ -544,8 +572,8 @@ function computeMove(req) {
   function newGame() {
     token++;
     mode = settings.mode; level = settings.level;
-    humanWhite = mode === "friend" || settings.side === "w";
-    flipped = mode === "cpu" && !humanWhite;
+    humanWhite = mode === "friend" ? true : mode === "online" ? netWhite : settings.side === "w";
+    flipped = (mode === "cpu" || mode === "online") && !humanWhite;
     game = new Chess();
     sans = []; played = []; drag = null;
     hideOverlays();
@@ -601,7 +629,10 @@ function computeMove(req) {
     return s;
   }
 
-  function play(m) {
+  function play(m, remote) {
+    if (mode === "online" && !remote && conn && connected) {
+      try { conn.send({ t: "move", m }); } catch (err) {}
+    }
     const [fr, fc, tr, tc, promo] = m, from = fr * 8 + fc, to = tr * 8 + tc;
     const san = toSan(m);
     const kind = game.b[from].toUpperCase();
@@ -666,6 +697,7 @@ function computeMove(req) {
   }
 
   function undo() {
+    if (mode === "online") return;
     if ((busy && !thinking) || !game.history.length) return;
     let n = 1;
     if (mode === "cpu" && !cpuTurn()) {
@@ -689,7 +721,7 @@ function computeMove(req) {
   }
 
   // ---------- mouse & touch ----------
-  const canMove = () => !(busy || over || cpuTurn());
+  const canMove = () => !(busy || over || cpuTurn() || remoteTurn());
   function eventSquare(e) {
     const r = boardEl.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
@@ -807,7 +839,7 @@ function computeMove(req) {
       <button class="ca-btn" data-r="view">View board</button></div></div>`;
     resultEl.addEventListener("click", e => {
       const b = e.target.closest("[data-r]");
-      if (b && b.dataset.r === "again") newGame();
+      if (b && b.dataset.r === "again") restart();
       else if (b || e.target === resultEl) hideResult();
     });
     boardEl.appendChild(resultEl);
@@ -831,6 +863,8 @@ function computeMove(req) {
       card.querySelector(".ca-swatch").className = "ca-swatch " + (white ? "w" : "b");
       card.querySelector(".name").textContent = mode === "cpu"
         ? (white === humanWhite ? "You" : `Computer · ${LEVELS[level]}`)
+        : mode === "online"
+        ? (white === humanWhite ? "You" : "Friend")
         : (white ? "White" : "Black");
       const enemy = counts[!white];
       let caps = "";
@@ -848,7 +882,10 @@ function computeMove(req) {
     else if (thinking) { title = "Computer is thinking…"; sub = side + " to move"; }
     else {
       if (mode === "cpu") { title = "Your move"; sub = "You play " + (humanWhite ? "White" : "Black"); }
-      else { title = side + " to move"; sub = "Two-player game"; }
+      else if (mode === "online") {
+        if (!connected) { title = "Waiting for friend…"; sub = "Create or join a room"; }
+        else { title = game.w === humanWhite ? "Your move" : "Friend's move"; sub = "You play " + (humanWhite ? "White" : "Black"); }
+      } else { title = side + " to move"; sub = "Two-player game"; }
       if (game.inCheck(game.w)) { sub = "Check!"; check = true; }
     }
     $(".ca-status h3").textContent = title;
@@ -866,7 +903,7 @@ function computeMove(req) {
     list.innerHTML = html;
     list.scrollTop = list.scrollHeight;
 
-    $('[data-act="undo"]').disabled = !game.history.length;
+    $('[data-act="undo"]').disabled = !game.history.length || mode === "online";
   }
 
   function refreshSettings() {
@@ -874,18 +911,122 @@ function computeMove(req) {
       const key = seg.dataset.key;
       seg.querySelectorAll(".ca-btn").forEach(b => {
         b.classList.toggle("sel", String(settings[key]) === b.dataset.val);
-        if (key !== "mode") b.disabled = settings.mode === "friend";
+        if (key !== "mode") b.disabled = settings.mode !== "cpu";
       });
     });
+    app.querySelector(".ca-online").classList.toggle("show", settings.mode === "online");
   }
   app.querySelectorAll(".ca-seg").forEach(seg => seg.addEventListener("click", e => {
     const b = e.target.closest(".ca-btn");
     if (!b || b.disabled) return;
     const key = seg.dataset.key;
+    const prev = settings.mode;
     settings[key] = key === "level" ? Number(b.dataset.val) : b.dataset.val;
     refreshSettings();
+    if (key === "mode" && prev !== settings.mode) {
+      if (prev === "online") closeNet();
+      if (settings.mode === "online") { codeEl.textContent = ""; netInfo(NET_HELP); newGame(); }
+    }
   }));
-  $('[data-act="new"]').addEventListener("click", newGame);
+
+  // ---------- online play (peer-to-peer through PeerJS, no server of your own) ----------
+  const codeEl = $(".ca-online .code"), infoEl = $(".ca-online .info"), inputEl = $("#ca-code");
+  const NET_HELP = "Create a room and send the code to your friend, or type their code and press Join.";
+  const PREFIX = "chessroom-";
+  const netInfo = t => { infoEl.textContent = t; };
+  const genCode = () => {
+    const a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let s = "";
+    for (let i = 0; i < 5; i++) s += a[Math.floor(Math.random() * a.length)];
+    return s;
+  };
+  function closeNet() {
+    const wasConnected = connected;
+    connected = false;
+    if (conn) { try { conn.close(); } catch (err) {} }
+    if (peer) { try { peer.destroy(); } catch (err) {} }
+    peer = conn = null;
+    codeEl.textContent = "";
+    if (wasConnected && game) updatePanel();
+  }
+  function receiveMove(m) {
+    if (!connected || mode !== "online") return;
+    if (busy) { setTimeout(() => receiveMove(m), 100); return; }
+    const ok = legal.find(x => x.join() === m.join());
+    if (ok && game.w !== humanWhite) play(ok, true);
+  }
+  function setupConn(c, isHost) {
+    conn = c;
+    c.on("open", () => {
+      connected = true;
+      if (isHost) {
+        netWhite = Math.random() < 0.5;
+        c.send({ t: "start", guestWhite: !netWhite });
+        startOnline();
+      }
+    });
+    c.on("data", msg => {
+      if (!msg || conn !== c) return;
+      if (msg.t === "start") { netWhite = !!msg.guestWhite; startOnline(); }
+      else if (msg.t === "move" && Array.isArray(msg.m)) receiveMove(msg.m);
+      else if (msg.t === "new") { newGame(); netInfo("Your friend started a new game."); }
+    });
+    c.on("close", () => {
+      if (conn !== c) return;
+      connected = false;
+      netInfo("Your friend disconnected. Create or join a room to play again.");
+      if (game) { render(); updatePanel(); }
+    });
+    c.on("error", () => netInfo("Connection problem. Try again."));
+  }
+  function startOnline() {
+    settings.mode = "online";
+    refreshSettings();
+    newGame();
+    netInfo("Connected! You play " + (humanWhite ? "White" : "Black") + ".");
+  }
+  function netReady() {
+    if (typeof Peer === "undefined") { netInfo("Online play needs an internet connection (could not load PeerJS)."); return false; }
+    return true;
+  }
+  function createRoom() {
+    if (!netReady()) return;
+    closeNet();
+    const code = genCode();
+    netInfo("Creating room…");
+    peer = new Peer(PREFIX + code);
+    peer.on("open", () => { codeEl.textContent = code; netInfo("Send this code to your friend. Waiting for them to join…"); });
+    peer.on("connection", c => {
+      if (conn) { c.on("open", () => c.close()); return; }
+      setupConn(c, true);
+    });
+    peer.on("error", err => {
+      if (err.type === "unavailable-id") createRoom();
+      else netInfo("Connection error (" + err.type + "). Try again.");
+    });
+  }
+  function joinRoom() {
+    if (!netReady()) return;
+    const code = inputEl.value.trim().toUpperCase();
+    if (code.length !== 5) { netInfo("Type the 5-character room code first."); return; }
+    closeNet();
+    netInfo("Joining room " + code + "…");
+    peer = new Peer();
+    peer.on("open", () => setupConn(peer.connect(PREFIX + code, { reliable: true }), false));
+    peer.on("error", err => {
+      netInfo(err.type === "peer-unavailable" ? "Room not found. Check the code and try again." : "Connection error (" + err.type + "). Try again.");
+    });
+  }
+  function restart() {
+    if (settings.mode === "online") {
+      if (!connected) { netInfo("Not connected yet. Create or join a room first."); return; }
+      try { conn.send({ t: "new" }); } catch (err) {}
+    }
+    newGame();
+  }
+  $('[data-act="create"]').addEventListener("click", createRoom);
+  $('[data-act="join"]').addEventListener("click", joinRoom);
+  inputEl.addEventListener("keydown", e => { if (e.key === "Enter") joinRoom(); });
+  $('[data-act="new"]').addEventListener("click", restart);
   $('[data-act="undo"]').addEventListener("click", undo);
   $('[data-act="flip"]').addEventListener("click", flip);
   $('[data-act="sound"]').addEventListener("click", e => {
