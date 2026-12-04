@@ -1,0 +1,9 @@
+[build]
+  publish = "."
+
+# The site's page lives in chess.html (there is no index.html),
+# so serve it at the root URL.
+[[redirects]]
+  from = "/"
+  to = "/chess.html"
+  status = 200
